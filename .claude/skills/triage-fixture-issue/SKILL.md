@@ -1,6 +1,6 @@
 ---
 name: triage-fixture-issue
-description: Triage an automated "[Automated] Fixture Update" issue in this repository. Investigates the issue, its workflow run and fixture history, classifies the cause (transient failure / Niconico maintenance / fluctuating field / niconico API change / real change / own change / test run), applies the in-repo fix (field_stabilizer rule, niconico.py-ma version bump, collector fix, regeneration), and closes the issue with an English comment. When tests or changes in other repositories (niconico.py fork, music-assistant/server) are needed, posts the investigation results as an issue comment instead of closing. Use when asked to handle, triage, or close fixture-update issues, or when a fixture workflow run failed.
+description: Triage an automated "[Automated] Fixture Update" issue in this repository. Investigates the issue, its workflow run and fixture history, classifies the cause (transient failure / Niconico maintenance / fluctuating field / niconico API change / image URL change / real change / own change / test run), applies the in-repo fix (field_stabilizer rule, niconico.py-ma version bump, collector fix, regeneration), and closes the issue with an English comment. When tests or changes in other repositories (niconico.py fork, music-assistant/server) are needed, posts the investigation results as an issue comment instead of closing. Use when asked to handle, triage, or close fixture-update issues, or when a fixture workflow run failed.
 ---
 
 # Triage fixture-update issues
@@ -53,6 +53,7 @@ Collection Status
 └─ OK（差分あり）
     ├─ ログに "No data returned for ..." がある ........ C を疑う（#18 はこれで API 廃止を見逃しかけた）
     ├─ fixture_type_mappings.py だけ / 直前の自分の変更由来 ... E 自分の変更
+    ├─ check_image_url_changes.py が exit 0（下記）......... I 画像 URL のみ
     └─ JSON の差分をフィールドごとに判断
         ├─ 揺らぎ（下の基準）........................ B stabilizer
         └─ 恒久的な変更 / プロバイダが使う値 ......... D 実変更
@@ -68,10 +69,24 @@ Collection Status
 
 **D（実変更）とみなす基準**:
 
-- 一方向の恒久的な変更（例: #25 のデフォルトアイコン URL の移転）
+- 一方向の恒久的な変更（画像 URL だけの変更は下の I で先に振り分ける）
 - プロバイダのコンバータが参照している可能性があるフィールド
 
 判断に迷ったら D として扱い、server 側テストで確認するようユーザーに提案する。
+
+**I（画像 URL のみ）の判定**。Collection Status が OK で差分があれば、B / D を判断する前にまず実行する:
+
+```bash
+python scripts/check_image_url_changes.py <fixture commit>
+```
+
+`<fixture commit>` はイシューの実行で入った `Update fixtures: ...` コミット。スクリプトは、そのコミットの差分が「`*.nimg.jp` の画像 URL を同じキーの別の `*.nimg.jp` URL に置き換えただけ」かを判定し、新しい URL がすべて 200 と `image/*` を返すかを確かめる。
+
+| exit | 意味 | 分類 |
+| --- | --- | --- |
+| 0 | 画像 URL のみ・すべて正常 | I。ただし変わったキーや URL が `field_stabilizer.py` のルール対象（プレースホルダ画像など）なら、ルールが外れた疑いがあるので B |
+| 1 | 画像 URL のみ・NG の URL あり | D（画像が配信されていない） |
+| 2 | 画像 URL 以外の変更あり | 通常どおりフィールドごとに判断 |
 
 ## 3. 分類ごとの対処
 
@@ -122,6 +137,14 @@ Collection Status
    - API のシグネチャが変わっていれば `src/fixture_generator/api_fixture_collector.py` を合わせる（例: #18 の `page_size=` → `limit=`）。
    - 4 の手順で検証と再生成を行う。
    - リリースがまだなら、ここで止める。5.1 の調査コメントをイシューに追記し、イシューは open のまま残す。
+
+### I 画像 URL のみ
+
+ニコニコ側の画像配信の変更（ホスト移転、`.webp` 化、`key` の再署名など）。一方向の変更なので stabilizer では潰さない（URL の形の変化が provider のテストから見えなくなる）。
+
+- このリポジトリでは変更不要。fixture はワークフローがコミット済み。
+- server のスナップショット（`tests/providers/nicovideo/__snapshots__/`）には画像 URL がそのまま入っているので、次に fixture を server に同期するときに `--snapshot-update` で更新される。それまで待つ必要はないのでクローズする。
+- スクリプトの出力（変わったキーと新しい URL）を根拠として 5.2 のコメントに載せる。
 
 ### D 実変更
 
@@ -225,7 +248,7 @@ cd /path/to/music-assistant/server && pytest tests/providers/nicovideo/ -v
 ### 5.2 クローズコメント
 
 どの分類でも、クローズ時にはコメントを必ず残す（過去にコメントなしのクローズがあり、後から理由を追えなかった）。
-`issue_write` でクローズするときは `state_reason` を付ける（A/M/B/C/E は `completed`、検証実行で立った重複イシューは `duplicate`）。
+`issue_write` でクローズするときは `state_reason` を付ける（A/M/B/C/E/I は `completed`、検証実行で立った重複イシューは `duplicate`）。
 
 テンプレート:
 
@@ -233,6 +256,7 @@ cd /path/to/music-assistant/server && pytest tests/providers/nicovideo/ -v
 - **M**: `Closing as caused by Niconico maintenance. Run <run link> ran at <time> JST (<UTC>), during the official maintenance/outage <announcement link> (<start>–<end/resume time> JST, <reason>), and failed with <one-line error>. The following run <link> succeeded with the same commit and secret, so no fixture, source, or secret change is needed.`
 - **B**: `<field> fluctuates (<observed values / history>) and is not relevant to the provider, so it is now stabilized in field_stabilizer.py (<commit>). Fixtures regenerated in <commit>.`
 - **C**: `Niconico changed <what> (<error summary>). Fixed in niconico.py-ma <version> (<fork PR>), pinned in <commit>, fixtures regenerated in <commit>.` Music Assistant にも影響があれば、その PR やイシューも書く。
+- **I**: `Niconico changed its image URLs: <keys> now <what changed, e.g. end in .webp with a newly signed key>. scripts/check_image_url_changes.py confirmed that this commit (<sha>) only replaces image URLs and that every new URL serves an image (<status / content type>). Accepted; the provider test snapshots pick this up at the next fixture sync.`
 - **D**: `Real API change: <what changed>. Accepted; mirrored into the Music Assistant provider tests (<PR if any>).`
 - **T**: `Test run of the fixture workflow (<run link>, workflow_dispatch with force_issue_creation). Collection succeeded with no fixture changes, so no action is needed.`
 - **E**: `Caused by our own change in <commit> (<what>). No action needed.`
@@ -258,7 +282,7 @@ cd /path/to/music-assistant/server && pytest tests/providers/nicovideo/ -v
 - **再生成はローカルで行う。** Actions では `NICONICO_SESSION` が設定されていてニコニコにも届くので、`scripts/run_fixture_generator.sh` を直接実行する。`workflow_dispatch` は使わない。
 - **ユーザーへの報告や質問はすべてイシューへのコメントに置き換える。** 判断がつかないものは、イシューを open のまま残し、何を判断してほしいかをコメントに書く。
 - **分類ごとの動き:**
-  - **A / E / T**: 5.2 のコメントを付けてクローズする。
+  - **A / E / I / T**: 5.2 のコメントを付けてクローズする。
   - **M**: 失敗がメンテナンスで説明できる場合（ログイン失敗、5xx、メンテナンス画面など）は、3 の M の確認先を `WebSearch` / `WebFetch` で調べる。
     - 自動トリアージは失敗の直後に走るので、後続の実行はまだないのが普通。後続の実行を待たずに判断する。
     - 公式告知で失敗時刻（JST）がメンテナンス／障害の時間帯に入っていると確認できたら、5.2 の M のコメントを付けてクローズする。
